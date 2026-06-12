@@ -42,3 +42,4 @@ geo_env/
 
 # Node
 node_modules/
+results/*

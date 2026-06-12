@@ -581,7 +581,7 @@ def run_e6(seed: int, signal_scale: float) -> pd.DataFrame:
             "B": B, "N_MC": N_MC, "alpha": alpha,
             "n_failed": 0, "runtime_sec": time.perf_counter() - t0,
         })
-        status = "✅" if gsi_cov_val >= 0.94 else "⚠️"
+        status = "[OK]" if gsi_cov_val >= 0.94 else "[WARN]"
         print(f"  [{idx+1}/{len(grid)}] n={n_pairs} θ={theta_injected} "
               f"direct={direct_cov/N_MC:.3f} GSI={gsi_cov_val:.3f}{status} "
               f"unb={n_unbounded/N_MC:.2f} width={np.nanmean(gsi_w) if gsi_w else float('nan'):.3f}")
@@ -604,9 +604,11 @@ def _verify_e6(df: pd.DataFrame):
 
 # ── E7: Heterogeneous theta ──────────────────────────────────────────────────
 
-def run_e7(seed: int, signal_scale: float) -> pd.DataFrame:
+def run_e7(seed: int, signal_scale: float, resume_from: int = 0) -> pd.DataFrame:
     print("=" * 60)
     print("E7: Heterogeneous theta_i — numerical θ̄ + asymmetric configs (§5.3)")
+    if resume_from > 0:
+        print(f"     >>> Resuming from config row {resume_from} (0-based)")
     print("=" * 60)
 
     # hetero_type: "sym" = symmetric Normal, "skew" = skewed {lo,lo,hi} 2:1
@@ -635,6 +637,8 @@ def run_e7(seed: int, signal_scale: float) -> pd.DataFrame:
     print("=" * 60)
 
     for idx, (n_pairs, T_max, hetero_level, hetero_type) in enumerate(grid):
+        if idx < resume_from:
+            continue
         cov_mean = 0; cov_minmax = 0; cov_thetabar = 0; widths = []
         n_unbounded = 0; n_noninterval = 0
         theta_bar, pop_mean = theta_bar_cache[
@@ -702,13 +706,21 @@ def run_e7(seed: int, signal_scale: float) -> pd.DataFrame:
             "B": B, "N_MC": N_MC, "alpha": alpha,
             "n_failed": 0, "runtime_sec": time.perf_counter() - t0,
         })
-        status = "✅" if tb_cov >= 0.94 else "⚠️"
+        status = "[OK]" if tb_cov >= 0.94 else "[WARN]"
         print(f"  [{idx+1}/{len(grid)}] n={n_pairs} σ={hetero_level} {hetero_type} "
               f"θ̄={theta_bar:.3f} μ={pop_mean:.3f} "
               f"θ̄cov={tb_cov:.3f}{status} μcov={mn_cov:.3f} "
               f"mmcov={mm_cov:.3f} unb={n_unbounded/N_MC:.2f}")
 
-    df = pd.DataFrame(rows); _save(df, "e7_heterogeneous"); _plot_e7(df)
+    df = pd.DataFrame(rows)
+    # ── Merge with pre-existing rows when resuming ─────────────────────────
+    if resume_from > 0:
+        csv_path = RESULTS_DIR / "e7_heterogeneous.csv"
+        if csv_path.exists():
+            df_old = pd.read_csv(csv_path)
+            df = pd.concat([df_old, df], ignore_index=True)
+            print(f"  Merged {len(df_old)} existing rows + {len(rows)} new rows")
+    _save(df, "e7_heterogeneous"); _plot_e7(df)
     _verify_e7(df)
     return df
 
@@ -1059,17 +1071,17 @@ def _plot_e7(df: pd.DataFrame):
 
             # θ̄ coverage — the sign-balanced point (should reach ~0.95)
             ax.plot(x, s["cs_contains_thetabar"].values,
-                    marker=marker + ls, color=COLORS["gsi"], linewidth=2.5,
+                    marker=marker, linestyle=ls, color=COLORS["gsi"], linewidth=2.5,
                     label=f"n={n_val}: covers θ̄")
 
             # Mean coverage (differs from θ̄ cov when asymmetry present)
             ax.plot(x, s["cs_contains_mean"].values,
-                    marker=marker + ls, color=COLORS["catoni"], linewidth=2,
+                    marker=marker, linestyle=ls, color=COLORS["catoni"], linewidth=2,
                     alpha=0.7, label=f"n={n_val}: covers μ")
 
             # [min, max] envelope (collapses under heterogeneity)
             ax.plot(x, s["cs_contains_minmax"].values,
-                    marker=marker + ls, color=COLORS["naive"], linewidth=1.5,
+                    marker=marker, linestyle=ls, color=COLORS["naive"], linewidth=1.5,
                     alpha=0.5, label=f"n={n_val}: covers [min,max]")
 
         # Annotate θ̄ − μ gap for skew configs
@@ -1110,6 +1122,13 @@ SEED_OFFSETS = {"E1": 0, "E2": 100000, "E3": 200000, "E4": 300000,
 
 
 def main():
+    # ── UTF-8 stdout to prevent emoji/symbol crashes on Windows GBK ──────
+    if sys.platform == "win32":
+        try:
+            sys.stdout.reconfigure(encoding="utf-8")
+        except Exception:
+            pass
+
     p = argparse.ArgumentParser(description="Run geo_seq_inference experiments E1–E7")
     p.add_argument("--only", type=str, default=None)
     p.add_argument("--skip", type=str, default=None)
@@ -1118,6 +1137,8 @@ def main():
                    help="Run signal_scale calibration before experiments")
     p.add_argument("--signal-scale", type=float, default=None,
                    help="Override calibrated signal_scale")
+    p.add_argument("--e7-resume", type=int, default=None, metavar="N",
+                   help="Resume E7 from config row N (0-based, skips first N rows)")
     args = p.parse_args()
 
     # Calibration
@@ -1154,7 +1175,10 @@ def main():
     t_start = time.perf_counter()
     for exp_id in to_run:
         seed = args.seed + SEED_OFFSETS.get(exp_id, 0)
-        EXPERIMENTS[exp_id](seed, signal_scale)
+        kwargs = {}
+        if exp_id == "E7" and args.e7_resume is not None:
+            kwargs["resume_from"] = args.e7_resume
+        EXPERIMENTS[exp_id](seed, signal_scale, **kwargs)
         print()
 
     elapsed = time.perf_counter() - t_start
