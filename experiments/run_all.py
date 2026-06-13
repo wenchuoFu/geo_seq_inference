@@ -855,11 +855,14 @@ def _confidence_set_with_expansion(
 
     return cs
 
-
 def _save(df: pd.DataFrame, name: str):
-    df.to_parquet(RESULTS_DIR / f"{name}.parquet", index=False)
+    # CSV first — no optional deps, never loses data
     df.to_csv(RESULTS_DIR / f"{name}.csv", index=False)
-    print(f"  -> Saved: {RESULTS_DIR / name}.parquet ({len(df)} rows)")
+    try:
+        df.to_parquet(RESULTS_DIR / f"{name}.parquet", index=False)
+        print(f"  -> Saved: {RESULTS_DIR / name}.parquet + .csv ({len(df)} rows)")
+    except ImportError:
+        print(f"  -> Saved: {RESULTS_DIR / name}.csv ({len(df)} rows) [parquet skipped: pyarrow missing]")
 
 
 # ── Plotting ─────────────────────────────────────────────────────────────────
